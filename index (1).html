@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Temperature Monitor</title>
+<style>
+:root{--bg:#f4f6f8;--card:#fff;--text:#1b2430;--muted:#6b7785;--c22:#e8590c;--c11:#1c7ed6;--grid:#e3e7eb;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#10151b;--card:#1a212a;--text:#e8edf2;--muted:#93a0ae;--c22:#ff8a4c;--c11:#5aa9f5;--grid:#2a333e;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:20px}
+.wrap{max-width:960px;margin:0 auto}
+h1{font-size:1.4rem;margin:0 0 4px}
+.sub{color:var(--muted);font-size:.9rem;margin-bottom:18px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#aaa;margin-right:6px}
+.dot.ok{background:#2f9e44}.dot.bad{background:#e03131}.dot.old{background:#f08c00}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-bottom:16px}
+.card{background:var(--card);border-radius:14px;padding:20px;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.card h2{font-size:1rem;margin:0 0 12px}
+.badge{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:8px}
+.row{display:flex;gap:24px}
+.label{color:var(--muted);font-size:.8rem;text-transform:uppercase;letter-spacing:.05em}
+.value{font-size:2.4rem;font-weight:700;margin-top:4px}
+.value.na{color:var(--muted);font-size:1.6rem}
+.legend{font-size:.85rem;color:var(--muted);margin-top:8px}
+.legend .badge{margin-left:12px}.legend .badge:first-child{margin-left:0}
+svg{width:100%;height:auto;display:block}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Live Temperature &amp; Humidity</h1>
+  <div class="sub"><span id="dot" class="dot"></span><span id="status">Connecting...</span></div>
+
+  <div class="grid">
+    <div class="card">
+      <h2><span class="badge" style="background:var(--c22)"></span>DHT22 (AM2302)</h2>
+      <div class="row">
+        <div><div class="label">Temperature</div><div class="value na" id="t22">--</div></div>
+        <div><div class="label">Humidity</div><div class="value na" id="h22">--</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2><span class="badge" style="background:var(--c11)"></span>DHT11</h2>
+      <div class="row">
+        <div><div class="label">Temperature</div><div class="value na" id="t11">--</div></div>
+        <div><div class="label">Humidity</div><div class="value na" id="h11">--</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card"><h2>Temperature (°C)</h2><div id="chartT"></div></div>
+    <div class="card"><h2>Humidity (%)</h2><div id="chartH"></div></div>
+  </div>
+  <div class="legend"><span class="badge" style="background:var(--c22)"></span>DHT22<span class="badge" style="background:var(--c11)"></span>DHT11 &nbsp;·&nbsp; last 60 readings</div>
+</div>
+
+<script>
+const CHANNEL_ID = "3625299";
+const URL = "https://api.thingspeak.com/channels/" + CHANNEL_ID + "/feeds.json?results=60";
+const REFRESH_MS = 20000;
+const STALE_MS = 3 * 60 * 1000;
+
+const num = v => (v === null || v === undefined || v === "") ? null : (isNaN(parseFloat(v)) ? null : parseFloat(v));
+
+function lastValue(feeds, key){
+  for(let i = feeds.length - 1; i >= 0; i--){ const v = num(feeds[i][key]); if(v !== null) return v; }
+  return null;
+}
+
+function setVal(id, v, unit, digits){
+  const el = document.getElementById(id);
+  if(v === null){ el.textContent = "No data"; el.className = "value na"; }
+  else { el.textContent = v.toFixed(digits) + unit; el.className = "value"; }
+}
+
+function drawChart(targetId, feeds, series){
+  const w = 460, h = 240, pad = 34, n = feeds.length;
+  const all = series.flatMap(s => feeds.map(f => num(f[s.key]))).filter(v => v !== null);
+  const box = document.getElementById(targetId);
+  if(!all.length){ box.textContent = "No data yet."; return; }
+  const min = Math.floor(Math.min(...all) - 2), max = Math.ceil(Math.max(...all) + 2);
+  let g = "";
+  for(let i = 0; i <= 4; i++){
+    const y = pad + i * (h - 2 * pad) / 4;
+    g += `<line x1="${pad}" x2="${w - 10}" y1="${y}" y2="${y}" stroke="var(--grid)"/>` +
+         `<text x="${pad - 6}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${(max - i * (max - min) / 4).toFixed(0)}</text>`;
+  }
+  let lines = "";
+  series.forEach(s => {
+    const pts = [];
+    feeds.forEach((f, i) => {
+      const v = num(f[s.key]); if(v === null) return;
+      const x = pad + (n > 1 ? i * (w - pad - 10) / (n - 1) : 0);
+      const y = h - pad - (v - min) / (max - min) * (h - 2 * pad);
+      pts.push([x, y]);
+    });
+    if(!pts.length) return;
+    const d = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+    lines += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.5" stroke-linejoin="round"/>`;
+    if(pts.length === 1) lines += `<circle cx="${pts[0][0]}" cy="${pts[0][1]}" r="3" fill="${s.color}"/>`;
+  });
+  box.innerHTML = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Chart">${g}${lines}</svg>`;
+}
+
+async function update(){
+  const dot = document.getElementById("dot"), st = document.getElementById("status");
+  try{
+    const r = await fetch(URL, {cache: "no-store"});
+    if(!r.ok) throw new Error("HTTP " + r.status);
+    const feeds = (await r.json()).feeds || [];
+    if(!feeds.length){ st.textContent = "Connected, waiting for first reading"; dot.className = "dot ok"; return; }
+
+    setVal("t22", lastValue(feeds, "field3"), " °C", 1);
+    setVal("h22", lastValue(feeds, "field4"), " %", 0);
+    setVal("t11", lastValue(feeds, "field1"), " °C", 1);
+    setVal("h11", lastValue(feeds, "field2"), " %", 0);
+
+    const last = new Date(feeds[feeds.length - 1].created_at);
+    const stale = Date.now() - last.getTime() > STALE_MS;
+    st.textContent = (stale ? "No new data since " : "Last reading: ") + last.toLocaleString();
+    dot.className = "dot " + (stale ? "old" : "ok");
+
+    drawChart("chartT", feeds, [{key: "field3", color: "var(--c22)"}, {key: "field1", color: "var(--c11)"}]);
+    drawChart("chartH", feeds, [{key: "field4", color: "var(--c22)"}, {key: "field2", color: "var(--c11)"}]);
+  }catch(e){
+    st.textContent = "Cannot load data (" + e.message + "). Retrying...";
+    dot.className = "dot bad";
+  }
+}
+update();
+setInterval(update, REFRESH_MS);
+</script>
+</body>
+</html>
